@@ -1,0 +1,24 @@
+[submodule "deps/3DGS-to-PC"]
+	path = deps/3DGS-to-PC
+	url = https://github.com/Lewis-Stuart-11/3DGS-to-PC.git
+[submodule "deps/openMVS"]
+	path = deps/openMVS
+	url = https://github.com/cdcseacave/openMVS.git
+[submodule "deps/CloudCompare"]
+	path = deps/CloudCompare
+	url = https://github.com/CloudCompare/CloudCompare.git
+[submodule "deps/gsplat"]
+	path = deps/gsplat
+	url = https://github.com/nerfstudio-project/gsplat.git
+[submodule "deps/PDAL"]
+	path = deps/PDAL
+	url = https://github.com/PDAL/PDAL.git
+[submodule "deps/PX4-Autopilot"]
+	path = deps/PX4-Autopilot
+	url = https://github.com/PX4/PX4-Autopilot.git
+[submodule "deps/qgroundcontrol"]
+	path = deps/qgroundcontrol
+	url = https://github.com/mavlink/qgroundcontrol.git
+[submodule "deps/ros2"]
+	path = deps/ros2
+	url = https://github.com/ros2/ros2.git
