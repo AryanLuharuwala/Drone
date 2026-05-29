@@ -1,3 +1,15 @@
+"""
+GeoCube slope-monitoring backend.
+
+Architecture:
+  - Base Station: bolted to stable bedrock, does not move. Its GPS position
+    is the fixed reference. Only tiny GPS receiver noise is added each tick.
+  - GeoCubes: embedded in the slope surface, they physically drift with the
+    slope. Each tick their GPS position is updated by the slope velocity.
+  - Relative displacement = (cube_GPS - base_GPS) − initial_baseline
+    This cancels any common-mode GPS error and isolates real slope movement.
+"""
+
 import asyncio
 import json
 import math
@@ -11,33 +23,80 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
-app = FastAPI(title="GeoCube 3D Visualizer")
+app = FastAPI(title="GeoCube Slope Monitor")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
-# Reference GPS anchor — centre of terrain grid
+# Survey-grade GPS reference location (WGS-84)
 REF_LAT = 45.9200
-REF_LON = 7.8600
+REF_LON  = 7.8600
 
-TERRAIN_EXTENT = 100   # metres, grid is 100×100 m
-TERRAIN_RES    = 64    # heightmap grid resolution
+TERRAIN_EXTENT = 100   # metres — terrain grid side length
+TERRAIN_RES    = 64    # heightmap resolution (64×64)
+
+
+# ─── helpers ────────────────────────────────────────────────────────────────
+
+def meters_to_deg(delta_e_m: float, delta_n_m: float, ref_lat: float):
+    """Convert ENU metres offset → GPS degree offsets."""
+    d_lon = delta_e_m / (111_000 * math.cos(math.radians(ref_lat)))
+    d_lat = delta_n_m / 111_000
+    return d_lon, d_lat
+
+
+def gps_to_enu(lat: float, lon: float, elev: float,
+               ref_lat: float, ref_lon: float, ref_elev: float):
+    """GPS position → local ENU metres relative to a reference point."""
+    e = (lon - ref_lon) * 111_000 * math.cos(math.radians(ref_lat))
+    n = (lat - ref_lat) * 111_000
+    u = elev - ref_elev
+    return e, n, u
+
+
+# ─── data models ────────────────────────────────────────────────────────────
+
+@dataclass
+class BaseStation:
+    """Fixed GPS anchor on stable bedrock. Never drifts; tiny receiver noise only."""
+    id: str   = "BASE"
+    name: str = "Base Station"
+    lat: float  = REF_LAT - 0.00005   # ~5 m south of grid centre, on bedrock
+    lon: float  = REF_LON - 0.00004
+    elev: float = 8.2                  # low elevation — bedrock outcrop
+    # GPS receiver jitter (σ ≈ 0.3 mm in horizontal, 0.6 mm vertical)
+    noise_h: float = 3e-6    # degrees σ in lat/lon  (≈ 0.33 m × 10⁻³ in ENU)
+    noise_v: float = 6e-4    # metres σ in elevation
+
+    def to_dict(self):
+        return {"id": self.id, "name": self.name,
+                "lat": self.lat, "lon": self.lon, "elev": self.elev}
 
 
 @dataclass
 class GeoCube:
+    """
+    GPS sensor bolted to the slope surface.
+    lat/lon/elev are the *raw* GPS readings — they drift with the slope.
+    disp_e/n/u are the *relative* displacements (cube minus base, minus baseline).
+    """
     id: str
     name: str
-    lat: float          # GPS latitude
-    lon: float          # GPS longitude
-    elev: float         # GPS elevation (m)
-    # Cumulative ENU displacement from initial position (metres)
-    disp_e: float = 0.0
-    disp_n: float = 0.0
-    disp_u: float = 0.0
-    # Drift velocity per simulation tick (metres/tick ≈ mm/day)
+    # Initial GPS position (recorded at deployment)
+    lat0: float
+    lon0: float
+    elev0: float
+    # Current GPS position (updated each tick as slope moves)
+    lat: float
+    lon: float
+    elev: float
+    # Slope drift velocity (metres / tick, roughly mm/day in the simulation)
     vel_e: float = 0.0
     vel_n: float = 0.0
     vel_u: float = 0.0
-    # Circular displacement history (ENU metres tuples)
+    # Relative displacement from base station (metres, ENU) — the measurement
+    disp_e: float = 0.0
+    disp_n: float = 0.0
+    disp_u: float = 0.0
+    # Position history for trail rendering (list of [disp_e, disp_n, disp_u])
     trail: List[List[float]] = field(default_factory=list)
 
     def total_disp(self) -> float:
@@ -47,88 +106,75 @@ class GeoCube:
         return {
             "id":         self.id,
             "name":       self.name,
+            "lat0":       self.lat0,
+            "lon0":       self.lon0,
+            "elev0":      self.elev0,
             "lat":        self.lat,
             "lon":        self.lon,
             "elev":       self.elev,
             "disp_e":     round(self.disp_e, 4),
             "disp_n":     round(self.disp_n, 4),
             "disp_u":     round(self.disp_u, 4),
-            "vel_e":      round(self.vel_e, 4),
-            "vel_n":      round(self.vel_n, 4),
-            "vel_u":      round(self.vel_u, 4),
             "total_disp": round(self.total_disp(), 4),
-            "trail":      self.trail[-30:],
+            "trail":      self.trail[-40:],
         }
 
 
+# ─── initial state ──────────────────────────────────────────────────────────
+
+def _make_base() -> BaseStation:
+    return BaseStation()
+
+
 def _make_cubes() -> dict:
-    # Five GeoCubes scattered across the hillside slope
-    return {
-        "GC001": GeoCube("GC001", "Alpha",
-                         REF_LAT + 0.00025, REF_LON + 0.00010, 48.2,
-                         vel_e= 0.003, vel_n=-0.002,  vel_u=-0.0006),
-        "GC002": GeoCube("GC002", "Beta",
-                         REF_LAT - 0.00010, REF_LON + 0.00035, 36.8,
-                         vel_e= 0.005, vel_n=-0.0035, vel_u=-0.0012),
-        "GC003": GeoCube("GC003", "Gamma",
-                         REF_LAT + 0.00040, REF_LON - 0.00020, 54.5,
-                         vel_e= 0.002, vel_n=-0.0015, vel_u=-0.0004),
-        "GC004": GeoCube("GC004", "Delta",
-                         REF_LAT - 0.00030, REF_LON - 0.00010, 29.4,
-                         vel_e= 0.007, vel_n=-0.005,  vel_u=-0.0020),
-        "GC005": GeoCube("GC005", "Epsilon",
-                         REF_LAT + 0.00010, REF_LON + 0.00040, 61.1,
-                         vel_e= 0.0015, vel_n=-0.001,  vel_u=-0.0003),
-    }
+    """Five GeoCubes placed across the slope face."""
+    cubes = {}
+    specs = [
+        # (id, name, lat_off, lon_off, elev, vel_e, vel_n, vel_u)
+        ("GC001", "Alpha",   +0.00025, +0.00010, 48.2,  0.003,  -0.002,  -0.0006),
+        ("GC002", "Beta",    -0.00010, +0.00035, 36.8,  0.005,  -0.0035, -0.0012),
+        ("GC003", "Gamma",   +0.00040, -0.00020, 54.5,  0.002,  -0.0015, -0.0004),
+        ("GC004", "Delta",   -0.00030, -0.00010, 29.4,  0.007,  -0.005,  -0.0020),
+        ("GC005", "Epsilon", +0.00010, +0.00040, 61.1,  0.0015, -0.001,  -0.0003),
+    ]
+    for cid, name, dlat, dlon, elev, ve, vn, vu in specs:
+        lat = REF_LAT + dlat
+        lon = REF_LON + dlon
+        cubes[cid] = GeoCube(
+            id=cid, name=name,
+            lat0=lat, lon0=lon, elev0=elev,
+            lat=lat,  lon=lon,  elev=elev,
+            vel_e=ve, vel_n=vn, vel_u=vu,
+        )
+    return cubes
 
 
-geocubes: dict = _make_cubes()
+base_station: BaseStation = _make_base()
+geocubes: dict             = _make_cubes()
+
+# initial_baselines[id] = (e0, n0, u0) — baseline at deployment time
+initial_baselines: dict = {}
+
+
+def _record_baselines():
+    """Record ENU vector from base to each cube at time-zero."""
+    global initial_baselines
+    initial_baselines = {}
+    for cube in geocubes.values():
+        e, n, u = gps_to_enu(cube.lat0, cube.lon0, cube.elev0,
+                              base_station.lat, base_station.lon, base_station.elev)
+        initial_baselines[cube.id] = (e, n, u)
+
+
+_record_baselines()
+
+# ─── broadcast ──────────────────────────────────────────────────────────────
+
 clients: List[WebSocket] = []
 sim_running: bool = True
-sim_speed: float = 1.0
+sim_speed:   float = 1.0
 
 
-# ---------------------------------------------------------------------------
-# Terrain height function (same formula used by the Three.js frontend)
-# x = metres east from REF, z = metres north from REF (backend convention)
-# ---------------------------------------------------------------------------
-def terrain_height(x_m: float, z_m: float) -> float:
-    nx = x_m / 50.0
-    nz = z_m / 50.0
-    h = (
-        22 * math.exp(-((nx - 0.15) ** 2 + (nz - 0.05) ** 2) / 0.10)   # main peak
-        + 14 * math.exp(-((nx + 0.22) ** 2 + (nz + 0.18) ** 2) / 0.18)  # secondary hill
-        +  3 * math.sin(nx * 4.2) * math.cos(nz * 3.1) * 0.6            # micro-terrain
-        - 10 * nz                                                          # overall downhill slope
-    )
-    return max(0.0, h)
-
-
-def _build_heightmap() -> dict:
-    size = TERRAIN_RES
-    heights: List[float] = []
-    for row in range(size):
-        for col in range(size):
-            # col→x (east), row→z (north) — matches Three.js PlaneGeometry after rotateX(-PI/2)
-            x = (col / (size - 1) - 0.5) * TERRAIN_EXTENT
-            z = (row / (size - 1) - 0.5) * TERRAIN_EXTENT
-            heights.append(round(terrain_height(x, z), 3))
-    return {"size": size, "extent": TERRAIN_EXTENT, "heights": heights}
-
-
-_HEIGHTMAP = _build_heightmap()  # pre-compute once
-
-
-def gps_to_local(lat: float, lon: float):
-    """Convert GPS to local metres (east, north) relative to REF."""
-    east  = (lon - REF_LON) * 111_000 * math.cos(math.radians(REF_LAT))
-    north = (lat - REF_LAT) * 111_000
-    return east, north
-
-
-# ---------------------------------------------------------------------------
-# WebSocket broadcast
-# ---------------------------------------------------------------------------
 async def broadcast(msg: dict):
     payload = json.dumps(msg)
     dead = []
@@ -141,31 +187,84 @@ async def broadcast(msg: dict):
         clients.remove(ws)
 
 
-# ---------------------------------------------------------------------------
-# Simulation loop — fires every 2 s (divided by sim_speed)
-# ---------------------------------------------------------------------------
+# ─── terrain ────────────────────────────────────────────────────────────────
+# x = east from REF (metres), z = north from REF (metres)
+# The frontend uses the same formula (mirrored via the heightmap array).
+
+def terrain_height(x_m: float, z_m: float) -> float:
+    nx = x_m / 50.0
+    nz = z_m / 50.0
+    h = (
+        22 * math.exp(-((nx - 0.15) ** 2 + (nz - 0.05) ** 2) / 0.10)
+        + 14 * math.exp(-((nx + 0.22) ** 2 + (nz + 0.18) ** 2) / 0.18)
+        +  3 * math.sin(nx * 4.2) * math.cos(nz * 3.1) * 0.6
+        - 10 * nz
+    )
+    return max(0.0, h)
+
+
+def _build_heightmap() -> dict:
+    s = TERRAIN_RES
+    heights = []
+    for row in range(s):
+        for col in range(s):
+            x = (col / (s - 1) - 0.5) * TERRAIN_EXTENT
+            z = (row / (s - 1) - 0.5) * TERRAIN_EXTENT
+            heights.append(round(terrain_height(x, z), 3))
+    return {"size": s, "extent": TERRAIN_EXTENT, "heights": heights}
+
+
+_HEIGHTMAP = _build_heightmap()
+
+
+# ─── simulation loop ─────────────────────────────────────────────────────────
+
 async def sim_loop():
     while True:
-        interval = max(0.2, 2.0 / sim_speed)
-        await asyncio.sleep(interval)
+        await asyncio.sleep(max(0.2, 2.0 / sim_speed))
         if not sim_running:
             continue
 
+        # Add tiny GPS noise to base station (it's fixed; noise is just receiver jitter)
+        base_station.lat  += random.gauss(0, base_station.noise_h)
+        base_station.lon  += random.gauss(0, base_station.noise_h)
+        base_station.elev += random.gauss(0, base_station.noise_v)
+
         for cube in geocubes.values():
-            # Save trail waypoint before moving
+            # Archive current relative displacement before updating
             cube.trail.append([round(cube.disp_e, 4),
                                 round(cube.disp_n, 4),
                                 round(cube.disp_u, 4)])
             if len(cube.trail) > 60:
                 cube.trail.pop(0)
 
-            # Apply velocity + small Gaussian noise
-            cube.disp_e += cube.vel_e + random.gauss(0, 0.0004)
-            cube.disp_n += cube.vel_n + random.gauss(0, 0.0004)
-            cube.disp_u += cube.vel_u + random.gauss(0, 0.0002)
+            # Move the cube's GPS position with slope velocity + measurement noise
+            noise_e = random.gauss(0, 0.0005)   # ~0.5 mm noise
+            noise_n = random.gauss(0, 0.0005)
+            noise_u = random.gauss(0, 0.0002)
+
+            d_lon, d_lat = meters_to_deg(
+                cube.vel_e + noise_e,
+                cube.vel_n + noise_n,
+                REF_LAT,
+            )
+            cube.lat  += d_lat
+            cube.lon  += d_lon
+            cube.elev += cube.vel_u + noise_u
+
+            # Compute relative displacement  =  baseline_now − baseline_initial
+            curr_e, curr_n, curr_u = gps_to_enu(
+                cube.lat, cube.lon, cube.elev,
+                base_station.lat, base_station.lon, base_station.elev,
+            )
+            ie, in_, iu = initial_baselines[cube.id]
+            cube.disp_e = curr_e - ie
+            cube.disp_n = curr_n - in_
+            cube.disp_u = curr_u - iu
 
         await broadcast({
             "type":  "update",
+            "base":  base_station.to_dict(),
             "cubes": [c.to_dict() for c in geocubes.values()],
         })
 
@@ -175,39 +274,44 @@ async def startup():
     asyncio.create_task(sim_loop())
 
 
-# ---------------------------------------------------------------------------
-# WebSocket endpoint
-# ---------------------------------------------------------------------------
+# ─── WebSocket ───────────────────────────────────────────────────────────────
+
 @app.websocket("/ws")
 async def ws_endpoint(websocket: WebSocket):
     await websocket.accept()
     clients.append(websocket)
-    # Push full init state immediately on connect
     await websocket.send_text(json.dumps({
         "type":    "init",
+        "base":    base_station.to_dict(),
         "cubes":   [c.to_dict() for c in geocubes.values()],
         "ref":     {"lat": REF_LAT, "lon": REF_LON},
         "terrain": _HEIGHTMAP,
     }))
     try:
         while True:
-            await websocket.receive_text()   # keep connection alive
+            await websocket.receive_text()
     except WebSocketDisconnect:
         clients.remove(websocket)
 
 
-# ---------------------------------------------------------------------------
-# REST API
-# ---------------------------------------------------------------------------
+# ─── REST ────────────────────────────────────────────────────────────────────
+
 @app.get("/api/geocubes")
 def list_cubes():
     return [c.to_dict() for c in geocubes.values()]
 
 
+@app.get("/api/base")
+def get_base():
+    return base_station.to_dict()
+
+
 @app.post("/api/reset")
 def reset_sim():
-    global geocubes
-    geocubes = _make_cubes()
+    global geocubes, base_station
+    base_station = _make_base()
+    geocubes     = _make_cubes()
+    _record_baselines()
     return {"status": "ok"}
 
 
@@ -232,7 +336,7 @@ def set_speed(speed: float):
     return {"speed": sim_speed}
 
 
-# Serve the frontend (must be last — catches all remaining routes)
+# Serve frontend (must be last)
 _frontend = Path(__file__).parent.parent / "frontend"
 app.mount("/", StaticFiles(directory=str(_frontend), html=True), name="frontend")
 
