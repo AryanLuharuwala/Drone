@@ -100,7 +100,46 @@
     .val { color: #90adc0; font-family: monospace; }
     .val.hi { color: #f97a6a; }
     .val.md { color: #f5c842; }
+    .val.ca { color: #ffe033; }
     .val.ok { color: #3ecf6e; }
+
+    /* risk badge */
+    .risk-badge {
+      font-size: 9px; font-weight: 700; letter-spacing: 1px;
+      padding: 2px 6px; border-radius: 3px;
+      text-transform: uppercase; margin-left: auto;
+    }
+    .risk-badge.critical { background: rgba(255,34,0,.22);   color: #ff5533; border: 1px solid #ff330044; }
+    .risk-badge.warning  { background: rgba(255,136,0,.18);  color: #ff9922; border: 1px solid #ff880044; }
+    .risk-badge.caution  { background: rgba(255,220,0,.15);  color: #ffe033; border: 1px solid #ffdd0044; }
+    .risk-badge.stable   { background: rgba(62,207,110,.12); color: #3ecf6e; border: 1px solid #3ecf6e44; }
+
+    /* alert banner */
+    #alert-banner {
+      display: none;
+      background: rgba(255,34,0,.12);
+      border: 1px solid #ff330066;
+      border-radius: 5px;
+      padding: 7px 10px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      color: #ff6644;
+      animation: alertPulse 1.2s infinite;
+    }
+    #alert-banner b { display: block; font-size: 12px; margin-bottom: 3px; color: #ff4422; }
+    @keyframes alertPulse {
+      0%,100% { border-color: #ff330066; background: rgba(255,34,0,.12); }
+      50%      { border-color: #ff3300cc; background: rgba(255,34,0,.22); }
+    }
+
+    /* zone legend row */
+    .zone-legend {
+      display: flex; gap: 10px; margin: 6px 0 2px;
+      font-size: 10px; align-items: center;
+    }
+    .zone-dot {
+      width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0;
+    }
 
     .disp-bar-wrap {
       margin-top: 6px;
@@ -174,6 +213,11 @@
       <div id="ws-status"><span class="dot" id="ws-dot"></span><span id="ws-label">Connecting…</span></div>
     </div>
 
+    <div id="alert-banner">
+      <b>⚠ CRITICAL ALERT</b>
+      <span id="alert-text"></span>
+    </div>
+
     <div class="sec">Base Station</div>
     <div class="cube-card" style="border-color:#0a3060;cursor:default" id="base-card">
       <div class="cube-head">
@@ -188,6 +232,17 @@
 
     <div class="sec">Slope Sensors <span style="font-size:9px;color:#3d5a72">(relative to BASE)</span></div>
     <div id="cube-list"></div>
+
+    <div class="sec">Risk Zones</div>
+    <div class="zone-legend">
+      <div class="zone-dot" style="background:#ff2200"></div><span style="color:#f97a6a">Critical  &gt;60 mm</span>
+    </div>
+    <div class="zone-legend">
+      <div class="zone-dot" style="background:#ff8800"></div><span style="color:#f5c842">Warning  &gt;30 mm</span>
+    </div>
+    <div class="zone-legend">
+      <div class="zone-dot" style="background:#ffee00"></div><span style="color:#ffe033">Caution  &gt;10 mm</span>
+    </div>
 
     <div class="sec">Displacement Scale</div>
     <div class="legend-bar"></div>
@@ -205,6 +260,7 @@
     <div class="sec">View</div>
     <button class="btn active" id="btn-trails">◎ Trails: ON</button>
     <button class="btn active" id="btn-arrows">→ Vectors: ON</button>
+    <button class="btn active" id="btn-zones">◉ Risk zones: ON</button>
     <button class="btn" id="btn-wire">⊞ Wireframe: OFF</button>
   </div>
 
