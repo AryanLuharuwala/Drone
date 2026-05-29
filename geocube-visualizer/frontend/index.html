@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GeoCube · 3D Slope Monitor</title>
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #070d1a;
+      color: #d0dce8;
+      font-family: 'Segoe UI', system-ui, monospace;
+      overflow: hidden;
+      height: 100vh;
+    }
+
+    #canvas-wrap {
+      position: fixed;
+      inset: 0;
+      right: 300px;
+    }
+
+    /* ─── Side Panel ─── */
+    #panel {
+      position: fixed;
+      top: 0; right: 0;
+      width: 300px; height: 100%;
+      background: rgba(5, 12, 28, 0.92);
+      border-left: 1px solid #0e2040;
+      display: flex;
+      flex-direction: column;
+      padding: 16px 14px;
+      overflow-y: auto;
+      z-index: 20;
+    }
+
+    #panel-header { margin-bottom: 14px; }
+    #panel-title  {
+      font-size: 13px; font-weight: 700;
+      letter-spacing: 3px; color: #38b2f4;
+      text-transform: uppercase;
+    }
+    #panel-sub { font-size: 10px; color: #3d5a72; margin-top: 2px; }
+
+    /* status dot */
+    #ws-status {
+      display: flex; align-items: center; gap: 7px;
+      font-size: 11px; color: #4a6275; margin-top: 8px;
+    }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: #334;
+      flex-shrink: 0;
+    }
+    .dot.live { background: #3ecf6e; animation: blink 2s infinite; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+    /* section header */
+    .sec {
+      font-size: 10px; font-weight: 600;
+      color: #3d5a72; letter-spacing: 1.5px;
+      text-transform: uppercase;
+      border-bottom: 1px solid #0e2040;
+      padding-bottom: 4px;
+      margin: 14px 0 8px;
+    }
+
+    /* cube cards */
+    .cube-card {
+      background: rgba(14,32,64,0.55);
+      border: 1px solid #0e2040;
+      border-radius: 6px;
+      padding: 10px 10px 8px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: border-color .18s, background .18s;
+    }
+    .cube-card:hover { border-color: #38b2f4; background: rgba(14,32,64,.8); }
+    .cube-card.selected { border-color: #38b2f4; }
+
+    .cube-head {
+      display: flex; align-items: center; gap: 8px;
+      margin-bottom: 7px;
+    }
+    .cube-swatch {
+      width: 11px; height: 11px; border-radius: 2px; flex-shrink: 0;
+    }
+    .cube-name { font-size: 13px; font-weight: 600; }
+    .cube-id   { font-size: 10px; color: #3d5a72; margin-left: auto; }
+
+    .cube-grid {
+      display: grid;
+      grid-template-columns: auto 1fr auto 1fr;
+      column-gap: 6px;
+      row-gap: 3px;
+      font-size: 11px;
+    }
+    .lbl { color: #3d5a72; }
+    .val { color: #90adc0; font-family: monospace; }
+    .val.hi { color: #f97a6a; }
+    .val.md { color: #f5c842; }
+    .val.ok { color: #3ecf6e; }
+
+    .disp-bar-wrap {
+      margin-top: 6px;
+      background: #0a1828;
+      border-radius: 3px;
+      height: 4px;
+      overflow: hidden;
+    }
+    .disp-bar { height: 100%; border-radius: 3px; transition: width .6s; }
+
+    /* Controls */
+    .ctrl-row {
+      display: flex; align-items: center; gap: 8px;
+      margin-bottom: 8px; font-size: 12px;
+    }
+    .ctrl-row label { color: #4a6275; min-width: 46px; }
+    input[type=range] { flex: 1; accent-color: #38b2f4; cursor: pointer; }
+    .speed-val { font-family: monospace; color: #38b2f4; min-width: 28px; text-align: right; }
+
+    .btn {
+      width: 100%;
+      background: rgba(14,32,64,.6);
+      border: 1px solid #0e2040;
+      color: #7090a8;
+      padding: 7px 10px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 11px;
+      text-align: left;
+      transition: border-color .18s, color .18s;
+      margin-bottom: 6px;
+    }
+    .btn:hover { border-color: #38b2f4; color: #c8dde8; }
+    .btn.active { border-color: #38b2f4; color: #38b2f4; }
+
+    /* legend */
+    .legend-bar {
+      height: 8px; border-radius: 4px;
+      background: linear-gradient(to right, #3ecf6e, #f5c842, #f97a6a);
+      margin: 4px 0;
+    }
+    .legend-labels {
+      display: flex; justify-content: space-between;
+      font-size: 10px; color: #3d5a72;
+    }
+
+    /* tooltip */
+    #tooltip {
+      position: fixed;
+      background: rgba(5,12,28,.95);
+      border: 1px solid #38b2f4;
+      border-radius: 5px;
+      padding: 8px 10px;
+      font-size: 11px;
+      pointer-events: none;
+      display: none;
+      z-index: 50;
+      min-width: 130px;
+    }
+    #tooltip b { color: #38b2f4; display: block; margin-bottom: 4px; }
+    #tooltip span { display: block; color: #90adc0; }
+  </style>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
+
+  <div id="panel">
+    <div id="panel-header">
+      <div id="panel-title">GeoCube Monitor</div>
+      <div id="panel-sub">3D Slope Deformation · Live</div>
+      <div id="ws-status"><span class="dot" id="ws-dot"></span><span id="ws-label">Connecting…</span></div>
+    </div>
+
+    <div class="sec">Sensors</div>
+    <div id="cube-list"></div>
+
+    <div class="sec">Displacement Scale</div>
+    <div class="legend-bar"></div>
+    <div class="legend-labels"><span>0 mm</span><span>50 mm</span><span>100 mm+</span></div>
+
+    <div class="sec">Simulation</div>
+    <div class="ctrl-row">
+      <label>Speed</label>
+      <input type="range" id="speed-range" min="1" max="20" value="5" step="1" />
+      <span class="speed-val" id="speed-val">1×</span>
+    </div>
+    <button class="btn active" id="btn-pause">⏸ Pause</button>
+    <button class="btn active" id="btn-reset">↺ Reset displacements</button>
+
+    <div class="sec">View</div>
+    <button class="btn active" id="btn-trails">◎ Trails: ON</button>
+    <button class="btn active" id="btn-arrows">→ Vectors: ON</button>
+    <button class="btn" id="btn-wire">⊞ Wireframe: OFF</button>
+  </div>
+
+  <div id="tooltip"></div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three":          "https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.module.js",
+      "three/addons/":  "https://cdn.jsdelivr.net/npm/three@0.158.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
